@@ -2489,9 +2489,47 @@ export const IndianMfSectorAnalysis = () => {
           : (fund.sortinoRatio ?? existing.sortinoRatio3Y ?? fund.sortinoRatio3Y ?? null);
         const resolvedRiskRatios = existing.riskRatios || fund.riskRatios;
 
+        const resolvedNav = (existing.nav != null && !isNaN(existing.nav) && Number(existing.nav) > 0)
+          ? Number(existing.nav)
+          : ((existing.currentPrice_or_nav != null && !isNaN(existing.currentPrice_or_nav) && Number(existing.currentPrice_or_nav) > 0)
+            ? Number(existing.currentPrice_or_nav)
+            : ((fund.nav != null && !isNaN(fund.nav) && Number(fund.nav) > 0)
+              ? Number(fund.nav)
+              : ((fund.currentPrice_or_nav != null && !isNaN(fund.currentPrice_or_nav) && Number(fund.currentPrice_or_nav) > 0)
+                ? Number(fund.currentPrice_or_nav)
+                : null)));
+
+        const hasExistingReturns = existing.returns && Object.values(existing.returns).some(v => v !== null && v !== undefined && !isNaN(v));
+        const hasFundReturns = fund.returns && Object.values(fund.returns).some(v => v !== null && v !== undefined && !isNaN(v));
+        const resolvedReturns = hasExistingReturns ? existing.returns : (hasFundReturns ? fund.returns : (existing.returns || fund.returns || null));
+
+        const resolved1D = existing.oneDayChangePct ?? fund.oneDayChangePct ?? resolvedReturns?.['1D'] ?? null;
+        const resolved1W = existing.oneWeekChangePct ?? fund.oneWeekChangePct ?? resolvedReturns?.['1W'] ?? null;
+        const resolved1M = existing.oneMonthChangePct ?? fund.oneMonthChangePct ?? resolvedReturns?.['1M'] ?? null;
+        const resolved3M = existing.threeMonthChangePct ?? fund.threeMonthChangePct ?? resolvedReturns?.['3M'] ?? null;
+        const resolved6M = existing.sixMonthChangePct ?? fund.sixMonthChangePct ?? resolvedReturns?.['6M'] ?? null;
+        const resolved1Y = existing.oneYearChangePct ?? fund.oneYearChangePct ?? resolvedReturns?.['1Y'] ?? null;
+        const resolved3Y = existing.threeYearCagr ?? fund.threeYearCagr ?? resolvedReturns?.['3Y'] ?? null;
+        const resolved5Y = existing.fiveYearCagr ?? fund.fiveYearCagr ?? resolvedReturns?.['5Y'] ?? null;
+        const resolvedAll = existing.inceptionCagr ?? fund.inceptionCagr ?? resolvedReturns?.['All'] ?? null;
+        const resolvedNavHistory = (Array.isArray(existing.navHistory) && existing.navHistory.length > 0) ? existing.navHistory : (fund.navHistory || null);
+
         seenMap.set(fundId, {
           ...fund,
           ...existing,
+          nav: resolvedNav,
+          currentPrice_or_nav: resolvedNav,
+          returns: resolvedReturns,
+          oneDayChangePct: resolved1D,
+          oneWeekChangePct: resolved1W,
+          oneMonthChangePct: resolved1M,
+          threeMonthChangePct: resolved3M,
+          sixMonthChangePct: resolved6M,
+          oneYearChangePct: resolved1Y,
+          threeYearCagr: resolved3Y,
+          fiveYearCagr: resolved5Y,
+          inceptionCagr: resolvedAll,
+          navHistory: resolvedNavHistory,
           specifiedType: fund.specifiedType || existing.specifiedType,
           specifiedSub: fund.specifiedSub || existing.specifiedSub,
           sectorName: fund.sectorName || existing.sectorName,

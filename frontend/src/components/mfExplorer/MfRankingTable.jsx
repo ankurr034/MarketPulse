@@ -9,7 +9,7 @@ import { getDisplayedMfRank } from '../../utils/rankMutualFunds';
 import { getSharpe as extractSharpe, getSortino as extractSortino } from '../../utils/financialCalculations';
 
 // Star Hover Tooltip Component with explicit hover state & non-clipping position
-function StarHoverTooltip({ fund, isStarred, categorySharpeRange, categorySortinoRange }) {
+function StarHoverTooltip({ fund, isStarred, categorySharpeRange, categorySortinoRange, onHoverChange }) {
   const [isHovered, setIsHovered] = useState(false);
 
   const showStar = isStarred === true || fund?.isStarred === true || fund?.starred === true;
@@ -19,11 +19,21 @@ function StarHoverTooltip({ fund, isStarred, categorySharpeRange, categorySortin
   const fSharpe = extractSharpe(fund);
   const fSortino = extractSortino(fund);
 
+  const handleMouseEnter = () => {
+    setIsHovered(true);
+    if (onHoverChange) onHoverChange(true);
+  };
+
+  const handleMouseLeave = () => {
+    setIsHovered(false);
+    if (onHoverChange) onHoverChange(false);
+  };
+
   return (
     <div 
       className="relative inline-flex items-center shrink-0 cursor-pointer"
-      onMouseEnter={() => setIsHovered(true)}
-      onMouseLeave={() => setIsHovered(false)}
+      onMouseEnter={handleMouseEnter}
+      onMouseLeave={handleMouseLeave}
     >
       <Star size={12} className="text-amber-400 fill-amber-400 shrink-0" title="Starred Fund" />
       {isHovered && (
@@ -41,11 +51,11 @@ function StarHoverTooltip({ fund, isStarred, categorySharpeRange, categorySortin
             <div className="text-[11px] font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wide">
               Sharpe Ratio
             </div>
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-600 dark:text-slate-400 font-medium">
+            <div className="flex items-center justify-between text-xs gap-2">
+              <span className="text-slate-600 dark:text-slate-400 font-medium whitespace-nowrap">
                 Fund: <span className="font-mono font-bold text-blue-600 dark:text-blue-400">{fSharpe != null ? Number(fSharpe).toFixed(2) : '—'}</span>
               </span>
-              <span className="text-slate-500 dark:text-slate-400 font-mono text-[11px]">
+              <span className="text-slate-500 dark:text-slate-400 font-mono text-[11px] whitespace-nowrap">
                 Range: {categorySharpeRange?.min != null && categorySharpeRange?.max != null
                   ? `${categorySharpeRange.min.toFixed(2)} – ${categorySharpeRange.max.toFixed(2)}`
                   : '—'}
@@ -71,11 +81,11 @@ function StarHoverTooltip({ fund, isStarred, categorySharpeRange, categorySortin
             <div className="text-[11px] font-bold text-slate-900 dark:text-slate-100 uppercase tracking-wide">
               Sortino Ratio
             </div>
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-600 dark:text-slate-400 font-medium">
+            <div className="flex items-center justify-between text-xs gap-2">
+              <span className="text-slate-600 dark:text-slate-400 font-medium whitespace-nowrap">
                 Fund: <span className="font-mono font-bold text-blue-600 dark:text-blue-400">{fSortino != null ? Number(fSortino).toFixed(2) : '—'}</span>
               </span>
-              <span className="text-slate-500 dark:text-slate-400 font-mono text-[11px]">
+              <span className="text-slate-500 dark:text-slate-400 font-mono text-[11px] whitespace-nowrap">
                 Range: {categorySortinoRange?.min != null && categorySortinoRange?.max != null
                   ? `${categorySortinoRange.min.toFixed(2)} – ${categorySortinoRange.max.toFixed(2)}`
                   : '—'}
@@ -146,6 +156,7 @@ export default function MfRankingTable({
   const [collapsedParentCats, setCollapsedParentCats] = useState({});
   const [collapsedSubCats, setCollapsedSubCats] = useState({});
   const [categoryViewModes, setCategoryViewModes] = useState({});
+  const [hoveredStarKey, setHoveredStarKey] = useState(null);
 
   // Hover timer refs for 1000ms delay (1 sec)
   const parentHoverTimerRef = useRef(null);
@@ -458,7 +469,8 @@ export default function MfRankingTable({
     }
 
     if (field === 'nav') {
-      const val = fund.nav != null ? Number(fund.nav) : null;
+      const rawNav = fund.nav ?? fund.currentPrice_or_nav;
+      const val = rawNav != null ? Number(rawNav) : null;
       return val != null && !isNaN(val) && val > 0 ? val : null;
     }
 
@@ -719,26 +731,29 @@ export default function MfRankingTable({
     const rankDisplay = getDisplayedMfRank(fund, isAllFundsMode ? 'all' : context) ?? customRank;
     const isStarred = fund.isStarred === true || fund.starred === true;
     const navSparkline = Array.isArray(fund.navHistory) && fund.navHistory.length >= 5 ? fund.navHistory : null;
+    const fundRowKey = String(fund.id ?? fund.schemeCode ?? fund.name ?? index);
+    const isThisStarHovered = hoveredStarKey === fundRowKey;
 
     return (
       <tr
         key={fund.id || fund.schemeCode || index}
         onClick={() => onSelectFund && onSelectFund(fund)}
-        className="border-b border-slate-100 dark:border-slate-800/60 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors cursor-pointer group"
+        className={`border-b border-slate-100 dark:border-slate-800/60 hover:bg-slate-50 dark:hover:bg-slate-900 transition-colors cursor-pointer group ${isThisStarHovered ? 'relative z-30' : 'hover:relative hover:z-30'}`}
       >
         {/* Numerical Rank # Column */}
-        <td className="py-1.5 md:py-2.5 px-1 md:px-2 text-center align-middle font-mono text-[9px] sm:text-[10px] md:text-[11px] font-medium text-slate-500 dark:text-slate-400 w-[20px] min-w-[20px] max-w-[20px] md:w-[32px] md:min-w-[32px] md:max-w-[32px] shrink-0 sticky left-0 z-10 bg-white dark:bg-slate-950 group-hover:bg-slate-50 dark:group-hover:bg-slate-900 border-b border-slate-100 dark:border-slate-800/60">
+        <td className={`py-1.5 md:py-2.5 px-1 md:px-2 text-center align-middle font-mono text-[9px] sm:text-[10px] md:text-[11px] font-medium text-slate-500 dark:text-slate-400 w-[20px] min-w-[20px] max-w-[20px] md:w-[32px] md:min-w-[32px] md:max-w-[32px] shrink-0 sticky left-0 ${isThisStarHovered ? 'z-30' : 'z-10 group-hover:z-30'} bg-white dark:bg-slate-950 group-hover:bg-slate-50 dark:group-hover:bg-slate-900 border-b border-slate-100 dark:border-slate-800/60`}>
           {rankDisplay != null ? rankDisplay : '—'}
         </td>
 
         {/* Fund Name Column */}
-        <td className="py-1.5 md:py-2.5 px-1.5 md:px-3 min-w-[117px] sm:min-w-[135px] md:min-w-[216px] max-w-[165px] sm:max-w-[190px] md:max-w-[305px] align-middle overflow-visible relative sticky left-[20px] md:left-[32px] z-10 bg-white dark:bg-slate-950 group-hover:bg-slate-50 dark:group-hover:bg-slate-900 border-r border-slate-200 dark:border-slate-800 border-b border-slate-100 dark:border-slate-800/60 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.06)] dark:shadow-[2px_0_5px_-2px_rgba(0,0,0,0.3)]">
+        <td className={`py-1.5 md:py-2.5 px-1.5 md:px-3 min-w-[117px] sm:min-w-[135px] md:min-w-[216px] max-w-[165px] sm:max-w-[190px] md:max-w-[305px] align-middle overflow-visible relative sticky left-[20px] md:left-[32px] ${isThisStarHovered ? 'z-30' : 'z-10 group-hover:z-30'} bg-white dark:bg-slate-950 group-hover:bg-slate-50 dark:group-hover:bg-slate-900 border-r border-slate-200 dark:border-slate-800 border-b border-slate-100 dark:border-slate-800/60 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.06)] dark:shadow-[2px_0_5px_-2px_rgba(0,0,0,0.3)]`}>
           <div className="flex items-start gap-1 min-w-0">
             <StarHoverTooltip
               fund={fund}
               isStarred={isStarred}
               categorySharpeRange={categorySharpeRange}
               categorySortinoRange={categorySortinoRange}
+              onHoverChange={(isHovering) => setHoveredStarKey(isHovering ? fundRowKey : null)}
             />
             <span className="text-[9px] sm:text-[11px] md:text-xs font-bold text-slate-900 dark:text-slate-100 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors leading-snug break-words" title={fund.name}>
               {cleanFundName(fund.name || fund.schemeName)}
@@ -767,9 +782,9 @@ export default function MfRankingTable({
         {/* NAV */}
         <td 
           className="py-1.5 md:py-2.5 px-1.5 md:px-2 text-right font-mono text-[9px] sm:text-[10px] md:text-xs text-slate-900 dark:text-slate-100 font-semibold whitespace-nowrap"
-          title={`NAV: ${formatNAV(fund.nav)}\nAs of: ${formatNavDate(fund.navAsOfDate || fund.navDate || fund.asOfDate)}`}
+          title={`NAV: ${formatNAV(fund.nav ?? fund.currentPrice_or_nav)}\nAs of: ${formatNavDate(fund.navAsOfDate || fund.navDate || fund.asOfDate)}`}
         >
-          {formatNAV(fund.nav)}
+          {formatNAV(fund.nav ?? fund.currentPrice_or_nav)}
         </td>
 
         {/* Returns */}

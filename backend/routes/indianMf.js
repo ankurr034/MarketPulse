@@ -363,6 +363,7 @@ async function formatAllDirectSchemes() {
         parentCategoryLabel: classification.parentCategoryLabel
       } : {}),
       nav: s.nav,
+      currentPrice_or_nav: s.nav,
       navDate: s.navDate || s.date || 'Data Unavailable',
       asOfDate: s.navDate || s.date || null,
       navAsOfDate: s.navDate || s.date || null,
@@ -491,7 +492,12 @@ router.get('/extra-schemes', async (req, res) => {
       const chunk = EXTRA_SCHEMES_REGISTRY.slice(i, i + chunkSize);
       const results = await Promise.all(chunk.map(async s => {
         const activeScheme = activeByCode.get(String(s.id));
-        const assetSummary = await unifiedAssetService.getAssetSummary('mf', s.id, 'india');
+        let assetSummary = null;
+        try {
+          assetSummary = await unifiedAssetService.getAssetSummary('mf', s.id, 'india');
+        } catch (e) {
+          console.warn(`[extra-schemes] getAssetSummary warning for ${s.id}:`, e.message);
+        }
         const cachedAum = holdingsFallbackService._getCached(`aum_details_${s.id}`);
         const isAum = assetSummary?.aumMetric === 'AUM' || activeScheme?.aumMetric === 'AUM' || (assetSummary?.aumMetric == null && cachedAum?.aumMetric === 'AUM');
         const isAaum = !isAum && (assetSummary?.aumMetric === 'AAUM' || activeScheme?.aumMetric === 'AAUM' || cachedAum?.aumMetric === 'AAUM');
@@ -507,7 +513,9 @@ router.get('/extra-schemes', async (req, res) => {
               ? Number(assetSummary.aum)
               : ((activeScheme?.aumCr !== null && activeScheme?.aumCr !== undefined && !isNaN(activeScheme?.aumCr) && Number(activeScheme?.aumCr) > 0)
                 ? Number(activeScheme.aumCr)
-                : ((cachedAum && typeof cachedAum.value === 'number' && cachedAum.value > 0 ? Number(cachedAum.value) : null))));
+                : ((activeScheme?.aum !== null && activeScheme?.aum !== undefined && !isNaN(activeScheme?.aum) && Number(activeScheme?.aum) > 0)
+                  ? Number(activeScheme.aum)
+                  : ((cachedAum && typeof cachedAum.value === 'number' && cachedAum.value > 0 ? Number(cachedAum.value) : null)))));
           cleanAaum = assetSummary?.aaumCr ?? activeScheme?.aaumCr ?? cachedAum?.aaumCr ?? null;
           metric = 'AUM';
         } else if (isAaum) {
@@ -517,11 +525,57 @@ router.get('/extra-schemes', async (req, res) => {
         }
         
         // Canonical scheme identity: authoritative name and AMC from assetSummary strictly prevail
-        const resolvedName = assetSummary?.schemeName || assetSummary?.name || s.name;
-        const resolvedAmc = assetSummary?.amc || assetSummary?.family || resolveAmcName(s.family || resolvedName);
+        const resolvedName = assetSummary?.schemeName || assetSummary?.name || activeScheme?.schemeName || s.name;
+        const resolvedAmc = assetSummary?.amc || assetSummary?.family || activeScheme?.amc || resolveAmcName(s.family || resolvedName);
 
-        const navDateVal = assetSummary?.navDate || assetSummary?.date || 'Data Unavailable';
-        const aumDateVal = cleanAum ? (cachedAum?.asOf || assetSummary?.aumAsOf || null) : null;
+        // Robust NAV resolution with fallback to activeScheme
+        const resolvedNav = (assetSummary?.currentPrice_or_nav != null && !isNaN(assetSummary.currentPrice_or_nav) && Number(assetSummary.currentPrice_or_nav) > 0)
+          ? Number(assetSummary.currentPrice_or_nav)
+          : ((assetSummary?.nav != null && !isNaN(assetSummary.nav) && Number(assetSummary.nav) > 0)
+            ? Number(assetSummary.nav)
+            : ((activeScheme?.nav != null && !isNaN(activeScheme.nav) && Number(activeScheme.nav) > 0)
+              ? Number(activeScheme.nav)
+              : ((s.nav != null && !isNaN(s.nav) && Number(s.nav) > 0) ? Number(s.nav) : null)));
+
+        const navDateVal = assetSummary?.navDate || assetSummary?.date || activeScheme?.navDate || activeScheme?.date || 'Data Unavailable';
+        const aumDateVal = cleanAum ? (cachedAum?.asOf || assetSummary?.aumAsOf || activeScheme?.aumAsOfDate || null) : null;
+
+        // Robust returns resolution with fallback to activeScheme
+        const hasAssetReturns = assetSummary?.returns && Object.values(assetSummary.returns).some(v => v !== null && v !== undefined && !isNaN(v));
+        const resolvedReturns = hasAssetReturns
+          ? assetSummary.returns
+          : (activeScheme?.returns || {
+              '1D': activeScheme?.oneDayChangePct ?? null,
+              '1W': activeScheme?.oneWeekChangePct ?? null,
+              '1M': activeScheme?.oneMonthChangePct ?? null,
+              '3M': activeScheme?.threeMonthChangePct ?? null,
+              '6M': activeScheme?.sixMonthChangePct ?? null,
+              '1Y': activeScheme?.oneYearChangePct ?? null,
+              '3Y': activeScheme?.threeYearCagr ?? null,
+              '5Y': activeScheme?.fiveYearCagr ?? null,
+              'All': activeScheme?.inceptionCagr ?? null
+            });
+
+        const oneDayChangePct = assetSummary?.oneDayChangePct ?? activeScheme?.oneDayChangePct ?? resolvedReturns?.['1D'] ?? null;
+        const oneWeekChangePct = assetSummary?.oneWeekChangePct ?? activeScheme?.oneWeekChangePct ?? resolvedReturns?.['1W'] ?? null;
+        const oneMonthChangePct = assetSummary?.oneMonthChangePct ?? activeScheme?.oneMonthChangePct ?? resolvedReturns?.['1M'] ?? null;
+        const threeMonthChangePct = assetSummary?.threeMonthChangePct ?? activeScheme?.threeMonthChangePct ?? resolvedReturns?.['3M'] ?? null;
+        const sixMonthChangePct = assetSummary?.sixMonthChangePct ?? activeScheme?.sixMonthChangePct ?? resolvedReturns?.['6M'] ?? null;
+        const oneYearChangePct = assetSummary?.oneYearChangePct ?? activeScheme?.oneYearChangePct ?? resolvedReturns?.['1Y'] ?? null;
+        const threeYearCagr = assetSummary?.threeYearCagr ?? activeScheme?.threeYearCagr ?? resolvedReturns?.['3Y'] ?? null;
+        const fiveYearCagr = assetSummary?.fiveYearCagr ?? activeScheme?.fiveYearCagr ?? resolvedReturns?.['5Y'] ?? null;
+        const inceptionCagr = assetSummary?.inceptionCagr ?? activeScheme?.inceptionCagr ?? resolvedReturns?.['All'] ?? null;
+
+        const sharpeRatio = assetSummary?.sharpeRatio ?? activeScheme?.sharpeRatio ?? null;
+        const sortinoRatio = assetSummary?.sortinoRatio ?? activeScheme?.sortinoRatio ?? null;
+        const sharpeRatio3Y = assetSummary?.sharpeRatio3Y ?? activeScheme?.sharpeRatio3Y ?? sharpeRatio;
+        const sortinoRatio3Y = assetSummary?.sortinoRatio3Y ?? activeScheme?.sortinoRatio3Y ?? sortinoRatio;
+        const riskRatios = assetSummary?.riskRatios || activeScheme?.riskRatios || (sharpeRatio != null ? {
+          '1Y': { sharpe: sharpeRatio, sortino: sortinoRatio },
+          '3Y': { sharpe: sharpeRatio3Y, sortino: sortinoRatio3Y },
+          '5Y': { sharpe: sharpeRatio, sortino: sortinoRatio },
+          'All': { sharpe: sharpeRatio, sortino: sortinoRatio }
+        } : null);
 
         const classification = resolveSchemeClassification(resolvedName, s.sectorName);
         const resolvedType = s.specifiedType || classification?.type || 'equity';
@@ -536,8 +590,8 @@ router.get('/extra-schemes', async (req, res) => {
           amc: resolvedAmc,
           fundHouse: resolvedAmc,
           family: resolvedAmc,
-          category: s.sectorName || assetSummary?.sector || 'Mutual Funds',
-          sectorName: s.sectorName || assetSummary?.sector || 'Mutual Funds',
+          category: s.sectorName || assetSummary?.sector || activeScheme?.category || 'Mutual Funds',
+          sectorName: s.sectorName || assetSummary?.sector || activeScheme?.category || 'Mutual Funds',
           specifiedType: resolvedType,
           specifiedSub: resolvedSubType,
           type: resolvedType,
@@ -548,7 +602,7 @@ router.get('/extra-schemes', async (req, res) => {
           parentCategoryLabel: classification?.parentCategoryLabel || resolvedType,
           currency: 'INR',
           region: 'india',
-          ...assetSummary,
+          ...(assetSummary || {}),
           id: s.id,
           schemeCode: s.id,
           name: resolvedName,
@@ -556,6 +610,23 @@ router.get('/extra-schemes', async (req, res) => {
           amc: resolvedAmc,
           family: resolvedAmc,
           fundHouse: resolvedAmc,
+          nav: resolvedNav,
+          currentPrice_or_nav: resolvedNav,
+          oneDayChangePct,
+          oneWeekChangePct,
+          oneMonthChangePct,
+          threeMonthChangePct,
+          sixMonthChangePct,
+          oneYearChangePct,
+          threeYearCagr,
+          fiveYearCagr,
+          inceptionCagr,
+          returns: resolvedReturns,
+          sharpeRatio,
+          sortinoRatio,
+          sharpeRatio3Y,
+          sortinoRatio3Y,
+          riskRatios,
           aum: cleanAum,
           aumCr: cleanAum,
           aaumCr: cleanAaum,

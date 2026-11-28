@@ -865,7 +865,7 @@ export default function CustomFundComparison({ funds = [], onSelectFundDetail })
           <div className="h-64 w-full pt-2">
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={growthChartData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+                <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" strokeOpacity={0.5} opacity={0.5} />
                 <XAxis dataKey="month" stroke="#64748b" fontSize={10} tickLine={false} />
                 <YAxis stroke="#64748b" fontSize={10} tickLine={false} domain={['auto', 'auto']} tickFormatter={v => `₹${(v/1000).toFixed(1)}k`} />
                 <ReferenceLine y={10000} stroke="#94a3b8" strokeDasharray="3 3" label={{ value: 'Baseline ₹10k', fill: '#94a3b8', fontSize: 9, position: 'insideBottomRight' }} />

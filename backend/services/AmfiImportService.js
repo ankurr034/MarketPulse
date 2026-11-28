@@ -398,9 +398,9 @@ class AmfiImportService {
         auditReport = filteredResult.auditReport;
         stagedDateStr = liveSchemes.find(s => s.date)?.date || this.activeSchemesCache?.[0]?.date || new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
 
-        // If we have an existing canonical active universe snapshot (2,743 schemes),
+        // If we have an existing canonical active universe snapshot (with verified returns/AUM),
         // update live NAVs and dates for matching schemes while preserving the full universe!
-        if (this.activeSchemesCache && this.activeSchemesCache.length >= 2743) {
+        if (this.activeSchemesCache && this.activeSchemesCache.length > 0) {
           const liveNavMap = new Map();
           for (const s of liveSchemes) {
             liveNavMap.set(String(s.schemeCode).trim(), s);
@@ -411,7 +411,7 @@ class AmfiImportService {
             if (live) {
               return {
                 ...canonical,
-                nav: live.nav,
+                nav: (typeof live.nav === 'number' && !isNaN(live.nav) && live.nav > 0) ? live.nav : canonical.nav,
                 date: live.date || live.navDate || canonical.date,
                 navDate: live.navDate || live.date || canonical.navDate,
                 asOfDate: live.asOfDate || live.date || canonical.asOfDate,
@@ -577,12 +577,13 @@ class AmfiImportService {
               enriched++;
             }
           } catch (enrichErr) {
-            if (!s.returns) {
+            // Retain pre-computed or snapshot returns/ratios if already present
+            if (!s.returns || Object.values(s.returns).every(v => v === null)) {
               s.returns = {
                 '1D': null, '1W': null, '1M': null, '3M': null, '6M': null, '1Y': null, '3Y': null, '5Y': null, 'All': null
               };
-              s.sharpeRatio = null;
-              s.sortinoRatio = null;
+              s.sharpeRatio = s.sharpeRatio ?? null;
+              s.sortinoRatio = s.sortinoRatio ?? null;
             }
           }
 
