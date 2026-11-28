@@ -26,7 +26,7 @@ function resolveCacheDir() {
 
 const CACHE_DIR = resolveCacheDir();
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
-const FAILED_TTL_MS = 10 * 60 * 1000; // 10 minutes cache for failures
+const FAILED_TTL_MS = 2 * 60 * 1000; // 2 minutes cooldown for transient failures
 
 function attachCacheMeta(obj, meta) {
   if (obj && typeof obj === 'object') {
@@ -54,6 +54,25 @@ class MfapiCacheService {
     if (!fs.existsSync(this.cacheDir)) {
       fs.mkdirSync(this.cacheDir, { recursive: true });
     }
+  }
+
+  hasFreshLocalCache(schemeCode) {
+    const codeStr = String(schemeCode).trim();
+    if (!codeStr) return false;
+    const memItem = this.memoryCache.get(codeStr);
+    if (memItem && (Date.now() - memItem.timestamp < CACHE_TTL_MS)) {
+      return true;
+    }
+    const cacheFile = path.join(this.cacheDir, `${codeStr}.json`);
+    if (fs.existsSync(cacheFile)) {
+      try {
+        const stats = fs.statSync(cacheFile);
+        return (Date.now() - stats.mtimeMs) < CACHE_TTL_MS;
+      } catch (_) {
+        return false;
+      }
+    }
+    return false;
   }
 
   /**
@@ -130,7 +149,7 @@ class MfapiCacheService {
 
     // 3. Network Fetch from api.mfapi.in
     try {
-      const res = await axios.get(`https://api.mfapi.in/mf/${codeStr}`, { timeout: 10000 });
+      const res = await axios.get(`https://api.mfapi.in/mf/${codeStr}`, { timeout: 15000 });
       if (res && res.data && res.data.data && res.data.data.length > 0) {
         this.memoryCache.set(codeStr, { data: res.data, timestamp: Date.now() });
         this.failedCache.delete(codeStr);

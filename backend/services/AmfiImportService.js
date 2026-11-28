@@ -37,9 +37,11 @@ class AmfiImportService {
     this.REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000; // 24 hours
 
     this.isImporting = false;
+    this.isBackfilling = false;
     this.activeSchemesCache = null;
     this.lastAuditReport = null;
     this.lastImportMetadata = null;
+    this.lastMetricsUpdateTime = 0;
     this.schedulerTimer = null;
 
     // Load initial snapshot from disk
@@ -47,6 +49,9 @@ class AmfiImportService {
 
     // Setup recurring scheduled daily refresh
     this.startScheduledRefresh();
+
+    // Self-heal any schemes missing returns/launchYear in the background (e.g. cold mfapi_cache on fresh deploy)
+    this._scheduleMissingMetricsBackfill();
   }
 
   _loadInitialSnapshot() {
@@ -128,6 +133,154 @@ class AmfiImportService {
       }
     } catch (e) {
       console.warn('Disk snapshot load failed:', e.message);
+    }
+  }
+
+  _applyCalculatedMetrics(s, navData, nowIso = new Date().toISOString()) {
+    const formattedNavData = navData.map(item => ({
+      date: item.date,
+      nav: item.nav
+    }));
+    const metrics = liveMfAnalyticsService.calculateSchemeMetrics(formattedNavData);
+    const r = metrics.returns || {};
+
+    s.oneDayChangePct = r['1D'] ?? null;
+    s.oneWeekChangePct = r['1W'] ?? null;
+    s.oneMonthChangePct = r['1M'] ?? null;
+    s.threeMonthChangePct = r['3M'] ?? null;
+    s.sixMonthChangePct = r['6M'] ?? null;
+    s.oneYearChangePct = r['1Y'] ?? null;
+    s.threeYearCagr = r['3Y'] ?? null;
+    s.fiveYearCagr = r['5Y'] ?? null;
+    s.inceptionCagr = r['All'] ?? null;
+
+    s.launchDate = metrics.launchDate ?? s.launchDate ?? null;
+    s.launchYear = metrics.launchYear ?? s.launchYear ?? null;
+    s.inceptionYear = metrics.launchYear ?? s.inceptionYear ?? null;
+
+    s.returns = {
+      '1D': r['1D'] ?? null,
+      '1W': r['1W'] ?? null,
+      '1M': r['1M'] ?? null,
+      '3M': r['3M'] ?? null,
+      '6M': r['6M'] ?? null,
+      '1Y': r['1Y'] ?? null,
+      '3Y': r['3Y'] ?? null,
+      '5Y': r['5Y'] ?? null,
+      'All': r['All'] ?? null
+    };
+    s.metricProvenance = {
+      inputSource: 'mfapi.in NAV History',
+      methodology: 'MarketPulse Consecutive & Trading-Day Return Calculations',
+      sourceLabel: 'Calculated by MarketPulse from mfapi.in NAV History',
+      retrievedAt: nowIso
+    };
+    s.sharpeRatio = metrics.sharpeRatio;
+    s.sortinoRatio = metrics.sortinoRatio;
+    s.riskRatios = metrics.riskRatios;
+    s.sharpeRatio3Y = metrics.sharpeRatio3Y;
+    s.sortinoRatio3Y = metrics.sortinoRatio3Y;
+    s.sharpeRatioInception = metrics.sharpeRatioInception;
+    s.sortinoRatioInception = metrics.sortinoRatioInception;
+  }
+
+  _needsMetricBackfill(s) {
+    if (!s) return false;
+    const hasAnyReturn = s.returns && Object.values(s.returns).some(v => v !== null && v !== undefined);
+    return !hasAnyReturn || s.launchYear === null || s.launchYear === undefined;
+  }
+
+  async _fetchSchemeDataWithRetry(code, retries = 1) {
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        const data = await mfapiCacheService.getSchemeData(code);
+        if (data && data.data && data.data.length >= 1) return data;
+      } catch (err) {
+        if (attempt < retries) {
+          await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)));
+        }
+      }
+    }
+    return null;
+  }
+
+  _scheduleMissingMetricsBackfill() {
+    const isServerProcess = (process.argv[1] || '').endsWith('server.js');
+    if (!isServerProcess || process.env.NODE_ENV === 'test' || !this.activeSchemesCache || this.activeSchemesCache.length === 0) {
+      return;
+    }
+    const missingCount = this.activeSchemesCache.filter(s => this._needsMetricBackfill(s)).length;
+    if (missingCount === 0) return;
+
+    const timer = setTimeout(() => {
+      this._backfillMissingMetrics().catch(err => {
+        console.warn('⚠️ Background MF metric backfill error:', err.message);
+      });
+    }, 1500);
+    if (timer.unref) timer.unref();
+  }
+
+  async _backfillMissingMetrics() {
+    if (this.isBackfilling || this.isImporting || !this.activeSchemesCache) return;
+    this.isBackfilling = true;
+
+    try {
+      const rfData = await macroDataService.getRiskFreeRate();
+      if (rfData && typeof rfData.value === 'number') {
+        liveMfAnalyticsService.setRiskFreeRate(rfData.value);
+      }
+
+      // Prioritize highest-AUM schemes first so top ranked table rows populate immediately
+      const missing = this.activeSchemesCache
+        .filter(s => this._needsMetricBackfill(s))
+        .sort((a, b) => (Number(b.aum) || 0) - (Number(a.aum) || 0));
+
+      if (missing.length === 0) return;
+      console.log(`🔄 Backfilling metrics for ${missing.length} schemes missing returns/launchYear...`);
+
+      const nowIso = new Date().toISOString();
+      const batchSize = 5;
+      let updated = 0;
+      let consecutiveFailedBatches = 0;
+
+      for (let i = 0; i < missing.length; i += batchSize) {
+        if (this.isImporting) break;
+        const batch = missing.slice(i, i + batchSize);
+        let batchUpdated = 0;
+        await Promise.all(batch.map(async s => {
+          const schemeData = await this._fetchSchemeDataWithRetry(String(s.schemeCode).trim(), 1);
+          if (schemeData) {
+            this._applyCalculatedMetrics(s, schemeData.data, nowIso);
+            updated++;
+            batchUpdated++;
+          }
+        }));
+
+        if (batchUpdated === 0) {
+          consecutiveFailedBatches++;
+          if (consecutiveFailedBatches >= 3) {
+            console.warn('⚠️ Stopping MF metric backfill early after 3 consecutive failed batches (network/rate-limit).');
+            break;
+          }
+        } else {
+          consecutiveFailedBatches = 0;
+        }
+
+        if (updated > 0 && ((i / batchSize) % 5 === 0 || i + batchSize >= missing.length)) {
+          this.lastMetricsUpdateTime = Date.now();
+        }
+        if (i + batchSize < missing.length) {
+          await new Promise(resolve => setTimeout(resolve, 150));
+        }
+      }
+
+      if (updated > 0) {
+        this.lastMetricsUpdateTime = Date.now();
+        this._saveDiskSnapshot(this.activeSchemesCache, this.lastAuditReport, this.lastImportMetadata);
+        console.log(`✅ Background MF backfill complete: ${updated}/${missing.length} schemes enriched and snapshot saved`);
+      }
+    } finally {
+      this.isBackfilling = false;
     }
   }
 
@@ -491,15 +644,16 @@ class AmfiImportService {
       }
 
       const nowIso = new Date().toISOString();
-      const chunkSize = 50;
+      const networkQueue = [];
       let enriched = 0;
 
-      for (let i = 0; i < filteredSchemes.length; i += chunkSize) {
-        const chunk = filteredSchemes.slice(i, i + chunkSize);
+      // 1. Apply cached AUM and fast L1/L2 local NAV cache hits synchronously/in memory first
+      const cacheBatchSize = 50;
+      for (let i = 0; i < filteredSchemes.length; i += cacheBatchSize) {
+        const chunk = filteredSchemes.slice(i, i + cacheBatchSize);
         await Promise.all(chunk.map(async s => {
           const code = String(s.schemeCode);
 
-          // 1. Fetch cached AUM without blocking on thousands of network requests
           try {
             const cachedAum = holdingsFallbackService._getCached(`aum_details_${code}`);
             if (cachedAum && cachedAum.value !== null && cachedAum.value !== undefined && !isNaN(cachedAum.value) && Number(cachedAum.value) > 0) {
@@ -521,70 +675,18 @@ class AmfiImportService {
             s.aumProvenance = s.aumProvenance || { value: s.aum, aumCr: s.aum, source: null, status: s.aum ? 'PROVIDER_REPORTED' : 'UNAVAILABLE', asOf: null };
           }
 
-          // Always recompute metrics from NAV history to ensure corrected CAGR formula is applied
-
-          // 2. Fetch NAV data from L1/L2 cache and compute metrics
-          try {
-            const schemeData = await mfapiCacheService.getSchemeData(code);
-            if (schemeData && schemeData.data && schemeData.data.length >= 1) {
-              const formattedNavData = schemeData.data.map(item => ({
-                date: item.date,
-                nav: item.nav
-              }));
-              const metrics = liveMfAnalyticsService.calculateSchemeMetrics(formattedNavData);
-              const r = metrics.returns || {};
-
-              const metricMeta = {
-                inputSource: 'mfapi.in NAV History',
-                methodology: 'MarketPulse Consecutive & Trading-Day Return Calculations',
-                sourceLabel: 'Calculated by MarketPulse from mfapi.in NAV History',
-                retrievedAt: nowIso
-              };
-
-              s.oneDayChangePct = r['1D'] ?? null;
-              s.oneWeekChangePct = r['1W'] ?? null;
-              s.oneMonthChangePct = r['1M'] ?? null;
-              s.threeMonthChangePct = r['3M'] ?? null;
-              s.sixMonthChangePct = r['6M'] ?? null;
-              s.oneYearChangePct = r['1Y'] ?? null;
-              s.threeYearCagr = r['3Y'] ?? null;
-              s.fiveYearCagr = r['5Y'] ?? null;
-              s.inceptionCagr = r['All'] ?? null;
-
-              s.launchDate = metrics.launchDate ?? null;
-              s.launchYear = metrics.launchYear ?? null;
-              s.inceptionYear = metrics.launchYear ?? null;
-
-              s.returns = {
-                '1D': r['1D'] ?? null,
-                '1W': r['1W'] ?? null,
-                '1M': r['1M'] ?? null,
-                '3M': r['3M'] ?? null,
-                '6M': r['6M'] ?? null,
-                '1Y': r['1Y'] ?? null,
-                '3Y': r['3Y'] ?? null,
-                '5Y': r['5Y'] ?? null,
-                'All': r['All'] ?? null
-              };
-              s.metricProvenance = metricMeta;
-              s.sharpeRatio = metrics.sharpeRatio;
-              s.sortinoRatio = metrics.sortinoRatio;
-              s.riskRatios = metrics.riskRatios;
-              s.sharpeRatio3Y = metrics.sharpeRatio3Y;
-              s.sortinoRatio3Y = metrics.sortinoRatio3Y;
-              s.sharpeRatioInception = metrics.sharpeRatioInception;
-              s.sortinoRatioInception = metrics.sortinoRatioInception;
-              enriched++;
+          if (mfapiCacheService.hasFreshLocalCache(code)) {
+            try {
+              const schemeData = await mfapiCacheService.getSchemeData(code);
+              if (schemeData && schemeData.data && schemeData.data.length >= 1) {
+                this._applyCalculatedMetrics(s, schemeData.data, nowIso);
+                enriched++;
+              }
+            } catch (_) {
+              networkQueue.push(s);
             }
-          } catch (enrichErr) {
-            // Retain pre-computed or snapshot returns/ratios if already present
-            if (!s.returns || Object.values(s.returns).every(v => v === null)) {
-              s.returns = {
-                '1D': null, '1W': null, '1M': null, '3M': null, '6M': null, '1Y': null, '3Y': null, '5Y': null, 'All': null
-              };
-              s.sharpeRatio = s.sharpeRatio ?? null;
-              s.sortinoRatio = s.sortinoRatio ?? null;
-            }
+          } else {
+            networkQueue.push(s);
           }
 
           // Always ensure launchDate/launchYear/inceptionYear are set
@@ -601,6 +703,30 @@ class AmfiImportService {
           s.aumAsOfDate = s.aumProvenance?.asOf || s.aumAsOfDate || s.aumDate || null;
         }));
       }
+
+      // 2. Fetch uncached schemes from api.mfapi.in in polite batches (5 at a time) to avoid rate-limiting/timeouts
+      networkQueue.sort((a, b) => (Number(b.aum) || 0) - (Number(a.aum) || 0));
+      const netBatchSize = 5;
+      for (let i = 0; i < networkQueue.length; i += netBatchSize) {
+        const batch = networkQueue.slice(i, i + netBatchSize);
+        await Promise.all(batch.map(async s => {
+          const schemeData = await this._fetchSchemeDataWithRetry(String(s.schemeCode).trim(), 1);
+          if (schemeData) {
+            this._applyCalculatedMetrics(s, schemeData.data, nowIso);
+            enriched++;
+          } else if (!s.returns || Object.values(s.returns).every(v => v === null)) {
+            s.returns = {
+              '1D': null, '1W': null, '1M': null, '3M': null, '6M': null, '1Y': null, '3Y': null, '5Y': null, 'All': null
+            };
+            s.sharpeRatio = s.sharpeRatio ?? null;
+            s.sortinoRatio = s.sortinoRatio ?? null;
+          }
+        }));
+        if (i + netBatchSize < networkQueue.length) {
+          await new Promise(resolve => setTimeout(resolve, 150));
+        }
+      }
+      this.lastMetricsUpdateTime = Date.now();
       const withAumCount = filteredSchemes.filter(s => typeof s.aum === 'number' && s.aum > 0).length;
       console.log(`✅ Pre-computation complete: ${enriched}/${filteredSchemes.length} schemes enriched with returns, Sharpe & Sortino ratios`);
       console.log(`📊 AUM Coverage: ${withAumCount}/${filteredSchemes.length} (${((withAumCount / filteredSchemes.length) * 100).toFixed(1)}%) | Source: Verified AMC disclosures & disk cache (0 fabricated)`);

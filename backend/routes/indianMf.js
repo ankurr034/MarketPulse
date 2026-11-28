@@ -439,7 +439,8 @@ async function formatAllDirectSchemes() {
 router.get('/all-direct-schemes', async (req, res) => {
   try {
     const now = Date.now();
-    const isFresh = allDirectSchemesCache && (now - allDirectSchemesCacheTime < DIRECT_SCHEMES_TTL);
+    const isStaleFromBackfill = Boolean(amfiImportService.lastMetricsUpdateTime && allDirectSchemesCacheTime < amfiImportService.lastMetricsUpdateTime);
+    const isFresh = allDirectSchemesCache && !isStaleFromBackfill && (now - allDirectSchemesCacheTime < DIRECT_SCHEMES_TTL);
 
     if (allDirectSchemesCache) {
       if (isFresh) {
